@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 import torch.backends.cudnn as cudnn
-from torch.utils.tensorboard import SummaryWriter
+import wandb
 import torchvision.transforms as transforms
 import torchvision.datasets as datasets
 
@@ -129,10 +129,16 @@ def main(args):
     num_tasks = misc.get_world_size()
     global_rank = misc.get_rank()
 
-    # Set up TensorBoard logging (only on main process)
+    # Set up wandb logging (only on main process)
     if global_rank == 0 and args.output_dir is not None:
         os.makedirs(args.output_dir, exist_ok=True)
-        log_writer = SummaryWriter(log_dir=args.output_dir)
+        wandb.init(
+            project="JiT",
+            config=vars(args),
+            dir=args.output_dir,
+            name=f"{args.model}_bs{args.batch_size}_lr{args.lr}"
+        )
+        log_writer = wandb
     else:
         log_writer = None
 
@@ -252,12 +258,12 @@ def main(args):
                 evaluate(model_without_ddp, args, epoch, batch_size=args.gen_bsz, log_writer=log_writer)
             torch.cuda.empty_cache()
 
-        if misc.is_main_process() and log_writer is not None:
-            log_writer.flush()
-
     total_time = time.time() - start_time
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))
     print('Training time:', total_time_str)
+
+    if misc.is_main_process() and log_writer is not None:
+        wandb.finish()
 
 
 if __name__ == '__main__':

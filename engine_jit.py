@@ -22,9 +22,6 @@ def train_one_epoch(model, model_without_ddp, data_loader, optimizer, device, ep
 
     optimizer.zero_grad()
 
-    if log_writer is not None:
-        print('log_dir: {}'.format(log_writer.log_dir))
-
     for data_iter_step, (x, labels) in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
         # per iteration (instead of per epoch) lr scheduler
         lr_sched.adjust_learning_rate(optimizer, data_iter_step / len(data_loader) + epoch, args)
@@ -57,11 +54,14 @@ def train_one_epoch(model, model_without_ddp, data_loader, optimizer, device, ep
         loss_value_reduce = misc.all_reduce_mean(loss_value)
 
         if log_writer is not None:
-            # Use epoch_1000x as the x-axis in TensorBoard to calibrate curves.
+            # Use epoch_1000x as the x-axis for fine-grained logging.
             epoch_1000x = int((data_iter_step / len(data_loader) + epoch) * 1000)
             if data_iter_step % args.log_freq == 0:
-                log_writer.add_scalar('train_loss', loss_value_reduce, epoch_1000x)
-                log_writer.add_scalar('lr', lr, epoch_1000x)
+                log_writer.log({
+                    'train_loss': loss_value_reduce,
+                    'lr': lr,
+                    'epoch_1000x': epoch_1000x
+                })
 
 
 def evaluate(model_without_ddp, args, epoch, batch_size=64, log_writer=None):
@@ -152,8 +152,11 @@ def evaluate(model_without_ddp, args, epoch, batch_size=64, log_writer=None):
         fid = metrics_dict['frechet_inception_distance']
         inception_score = metrics_dict['inception_score_mean']
         postfix = "_cfg{}_res{}".format(model_without_ddp.cfg_scale, args.img_size)
-        log_writer.add_scalar('fid{}'.format(postfix), fid, epoch)
-        log_writer.add_scalar('is{}'.format(postfix), inception_score, epoch)
+        log_writer.log({
+            'fid{}'.format(postfix): fid,
+            'is{}'.format(postfix): inception_score,
+            'epoch': epoch
+        })
         print("FID: {:.4f}, Inception Score: {:.4f}".format(fid, inception_score))
         shutil.rmtree(save_folder)
 
