@@ -130,34 +130,53 @@ def evaluate(model_without_ddp, args, epoch, batch_size=64, log_writer=None):
     print("Switch back from ema")
     model_without_ddp.load_state_dict(model_state_dict)
 
-    # compute FID and IS
-    if log_writer is not None:
-        if args.img_size == 256:
-            fid_statistics_file = 'fid_stats/jit_in256_stats.npz'
-        elif args.img_size == 512:
-            fid_statistics_file = 'fid_stats/jit_in512_stats.npz'
-        else:
-            raise NotImplementedError
-        metrics_dict = torch_fidelity.calculate_metrics(
-            input1=save_folder,
-            input2=None,
-            fid_statistics_file=fid_statistics_file,
-            cuda=True,
-            isc=True,
-            fid=True,
-            kid=False,
-            prc=False,
-            verbose=False,
-        )
-        fid = metrics_dict['frechet_inception_distance']
-        inception_score = metrics_dict['inception_score_mean']
-        postfix = "_cfg{}_res{}".format(model_without_ddp.cfg_scale, args.img_size)
-        log_writer.log({
-            'fid{}'.format(postfix): fid,
-            'is{}'.format(postfix): inception_score,
-            'epoch': epoch
-        })
-        print("FID: {:.4f}, Inception Score: {:.4f}".format(fid, inception_score))
-        shutil.rmtree(save_folder)
+    # compute FID and IS only on rank 0 to avoid NCCL conflicts
+    # This may take >10 minutes - NCCL timeout has been increased in run.sh
+    if misc.get_rank() == 0:
+        print('Computing FID and IS (this may take 10+ minutes)...')
+        if log_writer is not None:
+            if args.img_size == 256:
+                fid_statistics_file = 'fid_stats/jit_in256_stats.npz'
+            elif args.img_size == 512:
+                fid_statistics_file = 'fid_stats/jit_in512_stats.npz'
+            else:
+                raise NotImplementedError
+            metrics_dict = torch_fidelity.calculate_metrics(
+                input1=save_folder,
+                input2=None,
+                fid_statistics_file=fid_statistics_file,
+                cuda=True,
+                isc=True,
+                fid=True,
+                kid=False,
+                prc=False,
+                verbose=False,
+            )
+            fid = metrics_dict['frechet_inception_distance']
+            inception_score = metrics_dict['inception_score_mean']
+            postfix = "_cfg{}_res{}".format(model_without_ddp.cfg_scale, args.img_size)
+            log_writer.log({
+                'fid{}'.format(postfix): fid,
+                'is{}'.format(postfix): inception_score,
+                'epoch': epoch
+            })
+            print("FID: {:.4f}, Inception Score: {:.4f}".format(fid, inception_score))
+
+            # Save sample images before removing
+            sample_folder = os.path.join(args.output_dir, 'samples', 'epoch_{}'.format(epoch))
+            os.makedirs(sample_folder, exist_ok=True)
+            print("Saving sample images to:", sample_folder)
+
+            # Save 1 image every 1000
+            for img_id in range(0, args.num_images, 1000):
+                src_img = os.path.join(save_folder, '{}.png'.format(str(img_id).zfill(5)))
+                if os.path.exists(src_img):
+                    dst_img = os.path.join(sample_folder, '{}.png'.format(str(img_id).zfill(5)))
+                    shutil.copy2(src_img, dst_img)
+
+            print("Removing generated images.")
+            shutil.rmtree(save_folder)
+    else:
+        print('Waiting for rank 0 to complete FID/IS computation...')
 
     torch.distributed.barrier()
