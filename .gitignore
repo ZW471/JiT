@@ -1,1 +1,4 @@
 /ckpt/
+/.venv/
+/torch-fidelity/
+/.idea
