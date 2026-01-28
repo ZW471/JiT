@@ -71,8 +71,8 @@ class VisionRotaryEmbedding(nn.Module):
 
         freqs = broadcat((freqs_h[:, None, :], freqs_w[None, :, :]), dim = -1)
 
-        self.register_buffer("freqs_cos", freqs.cos())
-        self.register_buffer("freqs_sin", freqs.sin())
+        self.freqs_cos = nn.Buffer(freqs.cos())
+        self.freqs_sin = nn.Buffer(freqs.sin())
 
     def forward(self, t, start_index = 0):
         rot_dim = self.freqs_cos.shape[-1]
@@ -125,11 +125,15 @@ class VisionRotaryEmbeddingFast(nn.Module):
             cos_pad = torch.ones(num_cls_token, D, dtype=cos_img.dtype, device=cos_img.device)
             sin_pad = torch.zeros(num_cls_token, D, dtype=sin_img.dtype, device=sin_img.device)
 
-            self.freqs_cos = torch.cat([cos_pad, cos_img], dim=0).cuda()  # [N_cls+N_img, D]
-            self.freqs_sin = torch.cat([sin_pad, sin_img], dim=0).cuda()
+            freqs_cos = torch.cat([cos_pad, cos_img], dim=0).cuda()  # [N_cls+N_img, D]
+            freqs_sin = torch.cat([sin_pad, sin_img], dim=0).cuda()
         else:
-            self.freqs_cos = freqs.cos().view(-1, freqs.shape[-1]).cuda()
-            self.freqs_sin = freqs.sin().view(-1, freqs.shape[-1]).cuda()
+            freqs_cos = freqs.cos().view(-1, freqs.shape[-1]).cuda()
+            freqs_sin = freqs.sin().view(-1, freqs.shape[-1]).cuda()
+
+        # Register as buffers so they get converted with model.to(dtype)
+        self.freqs_cos = nn.Buffer(freqs_cos)
+        self.freqs_sin = nn.Buffer(freqs_sin)
 
     def forward(self, t): return  t * self.freqs_cos + rotate_half(t) * self.freqs_sin
 

@@ -176,6 +176,14 @@ def main(args):
     print("Number of trainable parameters: {:.6f}M".format(n_params / 1e6))
 
     model.to(device)
+    print('Compiling the model...')
+    model = torch.compile(model)
+    print('Successfully compiled!')
+
+    # Explicitly convert RMSNorm layers to bfloat16
+    for module in model.modules():
+        if isinstance(module, torch.nn.RMSNorm):
+            module.weight.data = module.weight.data.to(torch.bfloat16)
 
     eff_batch_size = args.batch_size * misc.get_world_size()
     if args.lr is None:  # only base_lr (blr) is specified
@@ -190,7 +198,7 @@ def main(args):
 
     # Set up optimizer with weight decay adjustment for bias and norm layers
     param_groups = misc.add_weight_decay(model_without_ddp, args.weight_decay)
-    optimizer = torch.optim.AdamW(param_groups, lr=args.lr, betas=(0.9, 0.95))
+    optimizer = torch.optim.AdamW(param_groups, lr=args.lr, betas=(0.9, 0.95))  # TODO: use Muon
     print(optimizer)
 
     # Resume from checkpoint if provided

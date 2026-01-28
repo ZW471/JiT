@@ -7,6 +7,8 @@ import torch
 import torch.nn as nn
 import math
 import torch.nn.functional as F
+from flash_attn.flash_attn_interface import flash_attn_func
+
 from util.model_util import VisionRotaryEmbeddingFast, get_2d_sincos_pos_embed, RMSNorm
 
 
@@ -117,23 +119,43 @@ class Attention(nn.Module):
         self.attn_drop = nn.Dropout(attn_drop)
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
+        self.proj_gate = nn.Linear(dim, dim)
 
     def forward(self, x, rope):
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
+
         q, k, v = qkv[0], qkv[1], qkv[2]   # make torchscript happy (cannot use tensor as tuple)
 
+        # print(0, q.dtype, k.dtype, v.dtype)
         q = self.q_norm(q)
         k = self.k_norm(k)
+        # print(1, q.dtype, k.dtype, v.dtype)
+        q = rope(q).to(dtype=q.dtype)
+        k = rope(k).to(dtype=k.dtype)
+        # print(2, q.dtype, k.dtype, v.dtype)
 
-        q = rope(q)
-        k = rope(k)
+        # TODO: FlashAttention and Gated Attention
+        # FLASH ATTENTION RE-LAYOUT
+        # flash_attn_func usually expects (B, N, H, D)
+        q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
-        x = scaled_dot_product_attention(q, k, v, dropout_p=self.attn_drop.p if self.training else 0.)
+        attn_out = flash_attn_func(
+            q, k, v,
+            dropout_p=self.attn_drop.p if self.training else 0.0,
+            softmax_scale=None,
+            causal=False
+        ) # Output is (B, N, H, D)
 
-        x = x.transpose(1, 2).reshape(B, N, C)
+        # GATED ATTENTION
+        # x is (B, N, C), proj_gate(x) is (B, N, C)
+        # Reshape gate to (B, N, H, D) to match flash_attn_func output
+        gate = torch.sigmoid(self.proj_gate(x)).reshape(B, N, self.num_heads, -1)
 
-        x = self.proj(x)
+        # Now both are (B, N, H, D) - safe to multiply
+        x = attn_out * gate
+
+        x = self.proj(x.reshape(B, N, C))
         x = self.proj_drop(x)
         return x
 
@@ -172,7 +194,6 @@ class FinalLayer(nn.Module):
             nn.Linear(hidden_size, 2 * hidden_size, bias=True)
         )
 
-    @torch.compile
     def forward(self, x, c):
         shift, scale = self.adaLN_modulation(c).chunk(2, dim=1)
         x = modulate(self.norm_final(x), shift, scale)
@@ -194,7 +215,6 @@ class JiTBlock(nn.Module):
             nn.Linear(hidden_size, 6 * hidden_size, bias=True)
         )
 
-    @torch.compile
     def forward(self, x,  c, feat_rope=None):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=-1)
         x = x + gate_msa.unsqueeze(1) * self.attn(modulate(self.norm1(x), shift_msa, scale_msa), rope=feat_rope)

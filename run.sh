@@ -1,11 +1,11 @@
 IMAGENET_PATH=/nas-dev-slow/datasets/imagenet_standard
 #OUTPUT_DIR=/nas-dev-slow/zhiyu_data/tmp/train_img_out
-OUTPUT_DIR=/vepfs-dev/zhiyu/exploration/JiT/ckpt/myJiT-B16
-export OMP_NUM_THREADS=8
+OUTPUT_DIR=/vepfs-dev/zhiyu/exploration/JiT/ckpt/myJiT-B16-optimized
+export OMP_NUM_THREADS=16
 
 # Increase NCCL timeout for long-running operations (30 minutes)
 export NCCL_TIMEOUT=3600000
-export NCCL_BLOCKING_WAIT=1
+export TORCH_NCCL_BLOCKING_WAIT=1
 
 screen -L torchrun --nproc_per_node=8 --nnodes=1 --node_rank=0 \
 main_jit.py \
